@@ -1,0 +1,8 @@
+{
+    "tamanho": 1024,
+    "mul_tempo": 0.001,
+    "mul_tensao": 0.0196,
+    "caminho_arquivo": "dados.bin",
+    "porta_serial": "COM3",
+    "baudrate": 115200
+}
