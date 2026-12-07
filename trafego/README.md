@@ -9,8 +9,12 @@ Simulação, em tempo discreto, de uma cidade quadrada cortada por ruas retas on
 | Arquivo | O que faz |
 |---|---|
 | `config.ini` | Todas as configurações: tipo de comunicação, broker, ruas, largura da faixa, velocidade, carros e pessoas iniciais. |
-| `comunicacao.py` | Lê o `config.ini` e define a classe de comunicação com `ComunicacaoMQTT`. |
-| `main.py` | Classes `Central`, `Carro`, `Pessoa`, `Simulacao` e `Interface` (matplotlib). É o arquivo que se executa. |
+| `comunicacao.py` | Lê o `config.ini` e define a classe base `Comunicacao`, além de `ComunicacaoFuncao` e `ComunicacaoMQTT`. |
+| `mapa.py` | Geometria da cidade (limites, largura da rua, distância segura), geração de `CRUZAMENTOS` e funções de posicionamento na faixa. |
+| `central.py` | Classe `Central`: registra/descadastra carros, despacha pedidos, calcula rotas, evita colisões e guarda o histórico. |
+| `carro.py` | Classe `Carro`: movimenta o veículo na grade, responde a comandos de rota/velocidade e envia `status` e `chegou`. |
+| `pessoa.py` | Classe `Pessoa`: solicita transporte à central e acompanha os avisos da viagem. |
+| `main.py` | Classes `Simulacao` e `Interface` (matplotlib). É o arquivo que se executa. |
 
 ---
 
@@ -21,7 +25,7 @@ pip install matplotlib numpy paho-mqtt
 python main.py
 ```
 
-O `paho-mqtt` só é necessário no modo MQTT. Nesse modo também é preciso ter um broker rodando (por exemplo, o Mosquitto) no endereço configurado.
+O `paho-mqtt` só é necessário no modo MQTT. Nesse modo também é preciso ter um broker rodando (por exemplo, o Mosquitto) no endereço configurado no `config.ini`.
 
 Na janela da simulação:
 
@@ -31,7 +35,7 @@ Na janela da simulação:
 | `2` | Cria uma pessoa nova pedindo carro |
 | `3` | Descadastra um carro que esteja livre |
 
-Ao fechar a janela, o histórico guardado pela central é salvo em `historico.csv`, com tempo, id, posição e velocidade de todos os carros.
+Ao iniciar, o arquivo `historico.csv` é limpo para um novo registro. Ao fechar a janela, o histórico guardado pela central é salvo em `historico.csv`, com tempo, id, posição e velocidade de todos os carros.
 
 **Legenda:** azul é carro livre (estacionado), laranja é carro indo buscar uma pessoa, vermelho é carro levando passageiro, triângulo verde é pessoa esperando e o X vermelho é o destino de uma pessoa.
 
@@ -57,7 +61,7 @@ A cada passo de tempo (`dt`), o programa:
 3. faz a central despachar carros livres para os pedidos na fila;
 4. faz a central recalcular a velocidade de cada carro para evitar colisões;
 5. às vezes cria uma pessoa nova, conforme `prob_nova_pessoa`;
-6. redesenha a tela.
+6. remove pessoas que já chegaram ao destino e redesenha a tela.
 
 ### Ciclo de uma viagem
 
@@ -97,9 +101,10 @@ No modo MQTT as mensagens chegam numa thread separada, ao mesmo tempo em que a s
 
 ## Classe de comunicação
 
-A classe base `Comunicacao` tem:
+A classe base `Comunicacao` (`comunicacao.py`) tem:
 
 - `cadastrar(endereco, objeto)`, para central, carros e pessoas se cadastrarem;
+- `descadastrar_endereco(endereco)`, para remover endereços que saíram da simulação;
 - **um método para cada mensagem**.
 
 | Método | Destino | Mensagem |
@@ -114,7 +119,7 @@ A classe base `Comunicacao` tem:
 | `mudar_velocidade(id, vel)` | carro | nova velocidade |
 | `avisar_pessoa(pessoa, msg, id)` | pessoa | avisos para a pessoa |
 
-As duas classes filhas só implementam o método `enviar`:
+As duas classes filhas só implementam a entrega das mensagens:
 
 - `ComunicacaoFuncao` chama `objeto.receber(tipo, dados)` diretamente;
 - `ComunicacaoMQTT` publica um JSON no tópico `trafego/<endereço>`.
@@ -175,21 +180,22 @@ Um carro registrado por fora aparece na tela e pode receber passageiros. Quem pr
 
 | Requisito | Onde |
 |---|---|
-| Registro com id único | `Central.registrar_carro`, `Carro.__init__` |
-| Pedido da pessoa | `Pessoa.__init__`, `Central.receber_pedido` |
-| Escolha do carro livre | `Central.despachar_carros` |
-| Rota e aviso de chegada | `Central.carro_chegou`, `Central.calcular_rota` |
-| Carro estacionado não obstrui | `Central.carro_bloqueado` ignora carros livres |
-| Velocidade máxima e mudança instantânea | `Carro.receber` (tipo `vel`) |
-| Controle de colisão / distância segura | `Central.carro_bloqueado`, `Central.controlar_velocidades` |
-| Status periódico e ao entrar numa rua | `Carro.passo`, `Carro.enviar_status` |
-| Histórico de todos os veículos | `Central.historico`, `Simulacao.salvar_historico` |
-| Classe de comunicação com cadastro e um método por mensagem | `comunicacao.py` |
-| Comunicação por função e por MQTT | `ComunicacaoFuncao`, `ComunicacaoMQTT` |
-| Escolha da comunicação pelo arquivo de configuração | `criar_comunicacao`, `config.ini` |
-| Cadastro e descadastro durante a execução | teclas 1/2/3, mensagens MQTT |
+| Geometria da cidade, cruzamentos e faixas | `mapa.py` |
+| Registro com id único | `central.py` (`Central.registrar_carro`), `carro.py` (`Carro.__init__`) |
+| Pedido da pessoa | `pessoa.py` (`Pessoa.__init__`), `central.py` (`Central.receber_pedido`) |
+| Escolha do carro livre | `central.py` (`Central.despachar_carros`) |
+| Rota e aviso de chegada | `central.py` (`Central.carro_chegou`, `Central.calcular_rota`) |
+| Carro estacionado não obstrui | `central.py` (`Central.carro_bloqueado` ignora carros livres) |
+| Velocidade máxima e mudança instantânea | `carro.py` (`Carro.receber`, tipo `vel`) |
+| Controle de colisão / distância segura | `mapa.py` (`DISTANCIA_SEGURA`), `central.py` (`Central.carro_bloqueado`, `Central.controlar_velocidades`) |
+| Status periódico e ao entrar numa rua | `carro.py` (`Carro.passo`, `Carro.enviar_status`) |
+| Histórico de todos os veículos | `central.py` (`Central.historico`), `main.py` (`Simulacao.salvar_historico`, `Simulacao.limpar_historico`) |
+| Classe de comunicação com cadastro e um método por mensagem | `comunicacao.py` (`Comunicacao`) |
+| Comunicação por função e por MQTT | `comunicacao.py` (`ComunicacaoFuncao`, `ComunicacaoMQTT`) |
+| Escolha da comunicação pelo arquivo de configuração | `comunicacao.py` (`criar_comunicacao`), `config.ini` |
+| Cadastro e descadastro durante a execução | `main.py` (teclas 1/2/3), mensagens MQTT |
 | Ruas, faixa e quantidades configuráveis | `config.ini` |
-| Lock nos objetos | `RLock` em `Central` e `Carro` |
+| Lock nos objetos | `RLock` em `central.py` (`Central`) e `carro.py` (`Carro`) |
 
 ---
 

@@ -95,6 +95,13 @@ class Comunicacao:
     def avisar_pessoa(self, id_pessoa, mensagem, id_carro):
         self.enviar(f"pessoa/{id_pessoa}", "aviso", {"msg": mensagem, "carro": id_carro})
 
+#  Comunicacao por chamada de funcao
+class ComunicacaoFuncao(Comunicacao):
+
+    def enviar(self, endereco, tipo, dados):
+        destino = self.objetos.get(endereco)
+        if destino is not None:
+            destino.receber(tipo, dados)
 
 #  Comunicacao por MQTT
 class ComunicacaoMQTT(Comunicacao):
