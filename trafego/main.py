@@ -54,17 +54,35 @@ class Simulacao:
                 return
 
     def passo(self):
-        for carro in self.carros:
-            carro.passo()
-        self.central.passo()
-
-        if random.random() < C.PROB_NOVA_PESSOA:
-            self.nova_pessoa()
-
-        # quem ja chegou sai da simulacao
-        for pessoa in [p for p in self.pessoas if p.estado == "chegou"]:
-            self.pessoas.remove(pessoa)
-            self.com.descadastrar_endereco(f"pessoa/{pessoa.id}")
+            with self.central.lock:
+                carros_central = {
+                    id_c: list(dados["pos"])
+                    for id_c, dados in self.central.carros.items()
+                }
+    
+            # Se nenhum carro local esta aguardando ID, adota carros criados via MQTTX
+            if all(c.id is not None for c in self.carros):
+                ids_locais = {c.id for c in self.carros}
+                for id_c, pos in carros_central.items():
+                    if id_c not in ids_locais:
+                        self.carros.append(Carro(self.com, pos, id_existente=id_c))
+    
+            # Remove da simulacao carros que foram descadastrados via MQTTX
+            for carro in [c for c in self.carros if c.id is not None and c.id not in carros_central]:
+                self.carros.remove(carro)
+                self.com.descadastrar_endereco(f"carro/{carro.id}")
+    
+            for carro in self.carros:
+                carro.passo()
+            self.central.passo()
+    
+            if random.random() < C.PROB_NOVA_PESSOA:
+                self.nova_pessoa()
+    
+            # quem ja chegou sai da simulacao
+            for pessoa in [p for p in self.pessoas if p.estado == "chegou"]:
+                self.pessoas.remove(pessoa)
+                self.com.descadastrar_endereco(f"pessoa/{pessoa.id}")
 
     def salvar_historico(self, arquivo="historico.csv"):
         with open(arquivo, "w", newline="") as f:
@@ -131,21 +149,34 @@ class Interface:
 
         with self.sim.central.lock:
             carros = list(self.sim.central.carros.values())
+            fila = list(self.sim.central.fila)
 
         self.desenho_carros.set_offsets(
             lista_de_pontos([posicao_na_faixa(c["pos"], c["dir"]) for c in carros])
         )
         self.desenho_carros.set_color([CORES[c["estado"]] for c in carros])
 
-        pessoas = self.sim.pessoas
-        self.desenho_pessoas.set_offsets(
-            lista_de_pontos([p.pos for p in pessoas if p.estado == "esperando"])
-        )
-        self.desenho_destinos.set_offsets(lista_de_pontos([p.destino for p in pessoas]))
+        esperando = [p["pos"] for p in fila] + [
+            c["pessoa"]["pos"]
+            for c in carros
+            if c["estado"] == "buscando" and c["pessoa"] is not None
+        ]
 
+        destinos = [p["destino"] for p in fila] + [
+            c["pessoa"]["destino"]
+            for c in carros
+            if c["pessoa"] is not None
+        ]
+
+        self.desenho_pessoas.set_offsets(lista_de_pontos(esperando))
+        self.desenho_destinos.set_offsets(lista_de_pontos(destinos))
+
+        total_pessoas = len(esperando) + sum(
+            1 for c in carros if c["estado"] == "levando"
+        )
         self.ax.set_title(
             f"t={self.sim.central.tempo:.1f}s   carros={len(carros)}   "
-            f"pessoas={len(pessoas)}   fila={len(self.sim.central.fila)}"
+            f"pessoas={total_pessoas}   fila={len(fila)}"
         )
 
     def tecla(self, evento):

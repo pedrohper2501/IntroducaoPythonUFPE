@@ -6,21 +6,24 @@ from comunicacao import C
 
 class Carro:
 
-    def __init__(self, com, posicao):
+    def __init__(self, com, posicao, id_existente=None):
         self.com = com
         self.lock = threading.RLock()
 
-        self.nome = uuid.uuid4().hex[:6]    # nome temporario ate receber o id
-        self.id = None
+        self.nome = uuid.uuid4().hex[:6]
+        self.id = id_existente
         self.pos = list(posicao)
         self.vel = 0
         self.dir = [0, 0]
-        self.rota = []                      # lista de pontos a percorrer
+        self.rota = []
         self.andando = False
         self.contador = 0
 
-        com.cadastrar("carro/" + self.nome, self)
-        com.registrar(self.nome, self.pos)
+        if id_existente is None:
+            com.cadastrar("carro/" + self.nome, self)
+            com.registrar(self.nome, self.pos)
+        else:
+            com.cadastrar(f"carro/{self.id}", self)
 
     def receber(self, tipo, dados):
         with self.lock:

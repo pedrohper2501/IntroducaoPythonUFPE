@@ -110,20 +110,35 @@ class ComunicacaoMQTT(Comunicacao):
 
     def __init__(self, broker, porta):
         super().__init__()
+        import threading
         import paho.mqtt.client as mqtt
+
+        self._conectado = threading.Event()
 
         try:
             self.cliente = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)   # paho-mqtt 2.x
         except AttributeError:
             self.cliente = mqtt.Client()                                   # paho-mqtt 1.x
 
+        self.cliente.on_connect = self.ao_conectar
         self.cliente.on_message = self.ao_receber
         self.cliente.connect(broker, porta)
         self.cliente.loop_start()   # roda numa thread separada
 
+        if not self._conectado.wait(timeout=5.0):
+            raise ConnectionError(f"Nao foi possivel conectar ao broker MQTT em {broker}:{porta}")
+
+    def ao_conectar(self, cliente, userdata, flags, reason_code, properties=None):
+        print(f"[MQTT] Conectado ao broker (codigo={reason_code})")
+        for endereco in list(self.objetos.keys()):
+            self.cliente.subscribe(self.PREFIXO + endereco)
+        self._conectado.set()
+
     def cadastrar(self, endereco, objeto):
         super().cadastrar(endereco, objeto)
-        self.cliente.subscribe(self.PREFIXO + endereco)
+        if self._conectado.is_set():
+            self.cliente.subscribe(self.PREFIXO + endereco)
+
     def descadastrar_endereco(self, endereco):
         super().descadastrar_endereco(endereco)
         self.cliente.unsubscribe(self.PREFIXO + endereco)
@@ -135,13 +150,12 @@ class ComunicacaoMQTT(Comunicacao):
     def ao_receber(self, cliente, userdata, msg):
         endereco = msg.topic[len(self.PREFIXO):]
         try:
-            conteudo = json.loads(msg.payload)
+            conteudo = json.loads(msg.payload.decode("utf-8"))
             destino = self.objetos.get(endereco)
             if destino is not None:
                 destino.receber(conteudo["tipo"], conteudo["dados"])
         except Exception as erro:
             print("mensagem invalida em", msg.topic, "->", erro)
-
 
 #  Escolhe a comunicacao pelo config.ini
 def criar_comunicacao():
