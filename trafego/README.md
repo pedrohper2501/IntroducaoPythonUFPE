@@ -4,6 +4,88 @@ Simulação, em tempo discreto, de uma cidade quadrada cortada por ruas retas on
 
 ---
 
+## Bibliotecas necessárias e instalação
+
+### Dependências do projeto
+
+| Dependência | Uso no projeto | Obrigatória? |
+|---|---|---|
+| **Python 3.10+** | Execução do simulador (módulos padrão: `csv`, `itertools`, `random`, `threading`, `uuid`, `configparser`, `json`) | Sim |
+| `matplotlib` | Interface gráfica da cidade e animação em tempo real (`FuncAnimation`) | Sim |
+| `numpy` | Manipulação de arrays de coordenadas para renderização dos pontos no mapa | Sim |
+| `paho-mqtt` | Cliente MQTT para troca de mensagens no modo `mqtt` | Apenas no modo MQTT |
+| **Eclipse Mosquitto** | Broker MQTT local (`localhost:1883`) | Apenas no modo MQTT |
+| **MQTTX** *(opcional)* | Cliente gráfico para enviar e inspecionar mensagens JSON nos tópicos | Opcional (testes manuais) |
+
+---
+
+### Instalação no Windows
+
+1. **Instale o Python 3** (se ainda não tiver):
+   - Baixe em [python.org/downloads](https://www.python.org/downloads/) e marque a opção **"Add Python to PATH"** durante a instalação, ou execute no PowerShell:
+     ```powershell
+     winget install Python.Python.3.12
+     ```
+
+2. **Crie um ambiente virtual (opcional, recomendado) e instale as bibliotecas Python:**
+   ```powershell
+   python -m venv .venv
+   .venv\Scripts\activate
+   pip install matplotlib numpy paho-mqtt
+   ```
+
+3. **Instale e inicie o broker MQTT (Mosquitto)** *(necessário apenas para o modo `mqtt`)*:
+   - Via `winget` (ou pelo instalador em [mosquitto.org/download](https://mosquitto.org/download/)):
+     ```powershell
+     winget install EclipseFoundation.Mosquitto
+     ```
+   - Para iniciar o serviço (PowerShell como Administrador):
+     ```powershell
+     net start mosquitto
+     ```
+   - Alternativamente, execute manualmente no terminal:
+     ```powershell
+     "C:\Program Files\mosquitto\mosquitto.exe" -v
+     ```
+
+4. *(Opcional)* **Instale o MQTTX** para testar mensagens JSON visualmente:
+   ```powershell
+   winget install EMQ.MQTTX
+   ```
+
+---
+
+### Instalação no Linux (Ubuntu / Debian)
+
+1. **Instale o Python 3, `pip`, `venv` e o `python3-tk`** *(necessário para a janela gráfica do `matplotlib`)*:
+   ```bash
+   sudo apt update
+   sudo apt install -y python3 python3-pip python3-venv python3-tk
+   ```
+
+2. **Crie um ambiente virtual (recomendado) e instale as bibliotecas Python:**
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate
+   pip install matplotlib numpy paho-mqtt
+   ```
+
+3. **Instale e inicie o broker MQTT (Mosquitto)** *(necessário apenas para o modo `mqtt`)*:
+   ```bash
+   sudo apt install -y mosquitto mosquitto-clients
+   sudo systemctl enable --now mosquitto
+   ```
+   - Verifique se o broker está ativo na porta `1883`:
+     ```bash
+     sudo systemctl status mosquitto
+     ```
+
+> **Outras distribuições Linux:**
+> - **Fedora:** `sudo dnf install python3 python3-pip python3-tkinter mosquitto` e `sudo systemctl enable --now mosquitto`
+> - **Arch Linux:** `sudo pacman -S python python-pip tk mosquitto` e `sudo systemctl enable --now mosquitto`
+
+---
+
 ## Arquivos
 
 | Arquivo | O que faz |
@@ -12,20 +94,21 @@ Simulação, em tempo discreto, de uma cidade quadrada cortada por ruas retas on
 | `comunicacao.py` | Lê o `config.ini` e define a classe base `Comunicacao`, além de `ComunicacaoFuncao` e `ComunicacaoMQTT`. |
 | `mapa.py` | Geometria da cidade (limites, largura da rua, distância segura), geração de `CRUZAMENTOS` e funções de posicionamento na faixa. |
 | `central.py` | Classe `Central`: registra/descadastra carros, despacha pedidos, calcula rotas, evita colisões e guarda o histórico. |
-| `carro.py` | Classe `Carro`: movimenta o veículo na grade, responde a comandos de rota/velocidade e envia `status` e `chegou`. |
+| `carro.py` | Classe `Carro`: movimenta o veículo na grade, responde a comandos de rota/velocidade, envia `status`/`chegou` e suporta adoção de carros externos via `id_existente`. |
 | `pessoa.py` | Classe `Pessoa`: solicita transporte à central e acompanha os avisos da viagem. |
-| `main.py` | Classes `Simulacao` e `Interface` (matplotlib). É o arquivo que se executa. |
+| `main.py` | Classes `Simulacao` (incluindo sincronização dinâmica de veículos registrados/descadastrados via MQTT) e `Interface` (matplotlib). É o arquivo que se executa. |
 
 ---
 
 ## Como rodar
 
+Com as dependências instaladas e o ambiente virtual ativado (caso utilize), execute:
+
 ```bash
-pip install matplotlib numpy paho-mqtt
 python main.py
 ```
 
-O `paho-mqtt` só é necessário no modo MQTT. Nesse modo também é preciso ter um broker rodando (por exemplo, o Mosquitto) no endereço configurado no `config.ini`.
+No Linux, caso o comando `python` não esteja mapeado, utilize `python3 main.py`. No modo MQTT, certifique-se de que o broker (Mosquitto) esteja em execução no endereço e porta configurados no `config.ini` (padrão: `localhost:1883`).
 
 Na janela da simulação:
 
@@ -56,12 +139,13 @@ Ao iniciar, o arquivo `historico.csv` é limpo para um novo registro. Ao fechar 
 
 A cada passo de tempo (`dt`), o programa:
 
-1. move cada carro em direção ao próximo ponto da sua rota;
-2. faz cada carro enviar sua posição e velocidade para a central;
-3. faz a central despachar carros livres para os pedidos na fila;
-4. faz a central recalcular a velocidade de cada carro para evitar colisões;
-5. às vezes cria uma pessoa nova, conforme `prob_nova_pessoa`;
-6. remove pessoas que já chegaram ao destino e redesenha a tela.
+1. sincroniza os controladores locais (`Simulacao.carros`) com a `Central`: adota automaticamente carros registrados externamente via MQTT e remove os controladores de carros descadastrados;
+2. move cada carro em direção ao próximo ponto da sua rota;
+3. faz cada carro enviar sua posição e velocidade para a central;
+4. faz a central despachar carros livres para os pedidos na fila;
+5. faz a central recalcular a velocidade de cada carro para evitar colisões;
+6. às vezes cria uma pessoa nova, conforme `prob_nova_pessoa`;
+7. remove pessoas que já chegaram ao destino e redesenha a tela.
 
 ### Ciclo de uma viagem
 
@@ -78,9 +162,10 @@ Central ──"chegou ao destino"▶ Pessoa       (carro volta a ficar livre/est
 
 A rota é em **L**: o carro anda primeiro pela rua horizontal em que está até a coluna do destino e depois pela rua vertical.
 
-### Registro dos carros
+### Registro e adoção automática de carros
 
-O carro gera um nome temporário, se cadastra na comunicação com esse nome e envia `registrar` para a central, que é o endereço conhecido. A central responde com um **id único** e, a partir daí, o carro passa a ser endereçado por esse id.
+- **Carros locais:** o carro gera um nome temporário, se cadastra na comunicação com esse nome e envia `registrar` para a central. A central responde com um **id único** e, a partir daí, o carro passa a ser endereçado por esse id.
+- **Carros registrados externamente (MQTT / MQTTX):** ao detectar um novo `id` presente em `central.carros` sem controlador local correspondente, a `Simulacao` instancia automaticamente `Carro(com, pos, id_existente=id)` — cadastrando-o diretamente em `carro/<id>` sem reenviar `registrar`. Dessa forma, o veículo passa a andar sozinho, atender passageiros, publicar `status`/`chegou` e respeitar o controle de colisão, evitando veículos imóveis bloqueando cruzamentos. Quando um `descadastrar` é enviado via MQTT, o controlador local correspondente também é encerrado e removido.
 
 ### Controle de colisão
 
@@ -146,15 +231,52 @@ Todas as mensagens têm o formato:
 | `trafego/carro/<id>` | `vel` | `{"vel": 8}` |
 | `trafego/pessoa/<id>` | `aviso` | `{"msg": "carro chegou", "carro": 3}` |
 
-Exemplo de cadastro e descadastro de um carro externo pelo terminal:
+### Testando com MQTTX ou terminal
+
+No **MQTTX**, crie uma conexão apontando para o mesmo broker do `config.ini` (**Host:** `localhost`, **Port:** `1883`, protocolo `mqtt://`), inscreva-se em `trafego/#` para acompanhar o tráfego e publique mensagens no formato **JSON** no tópico `trafego/central`:
+
+**Registrar um carro (passa a andar sozinho automaticamente):**
+```json
+{
+  "tipo": "registrar",
+  "dados": {
+    "nome": "c_auto",
+    "pos": [62, 62]
+  }
+}
+```
+
+**Criar um pedido de pessoa:**
+```json
+{
+  "tipo": "pedido",
+  "dados": {
+    "pessoa": "p_externa",
+    "pos": [62, 62],
+    "destino": [122, 92]
+  }
+}
+```
+
+**Descadastrar um carro pelo ID:**
+```json
+{
+  "tipo": "descadastrar",
+  "dados": {
+    "id": 11
+  }
+}
+```
+
+Exemplo equivalente via terminal com `mosquitto_pub`:
 
 ```bash
 mosquitto_sub -t "trafego/carro/teste1" &
-mosquitto_pub -t trafego/central -m '{"tipo":"registrar","dados":{"nome":"teste1","pos":[30,30]}}'
-mosquitto_pub -t trafego/central -m '{"tipo":"descadastrar","dados":{"id":6}}'
+mosquitto_pub -t trafego/central -m '{"tipo":"registrar","dados":{"nome":"teste1","pos":[62,62]}}'
+mosquitto_pub -t trafego/central -m '{"tipo":"descadastrar","dados":{"id":11}}'
 ```
 
-Um carro registrado por fora aparece na tela e pode receber passageiros. Quem precisa movê-lo e mandar `status` e `chegou` é o programa externo.
+> **Nota:** Um carro registrado externamente via MQTT é adotado automaticamente pelo simulador no passo seguinte (`dt`), assumindo movimentação autônoma, envio periódico de `status` e atendimento de passageiros sem necessidade de atualização manual. Caso deseje testar um carro novo junto com um pedido externo, envie o `registrar` antes do `pedido` para garantir que o controlador já esteja escutando `trafego/carro/<id>`.
 
 ---
 
@@ -182,6 +304,7 @@ Um carro registrado por fora aparece na tela e pode receber passageiros. Quem pr
 |---|---|
 | Geometria da cidade, cruzamentos e faixas | `mapa.py` |
 | Registro com id único | `central.py` (`Central.registrar_carro`), `carro.py` (`Carro.__init__`) |
+| Adoção e remoção automática de carros externos (MQTT) | `carro.py` (`Carro.__init__` com `id_existente`), `main.py` (`Simulacao.passo`) |
 | Pedido da pessoa | `pessoa.py` (`Pessoa.__init__`), `central.py` (`Central.receber_pedido`) |
 | Escolha do carro livre | `central.py` (`Central.despachar_carros`) |
 | Rota e aviso de chegada | `central.py` (`Central.carro_chegou`, `Central.calcular_rota`) |
